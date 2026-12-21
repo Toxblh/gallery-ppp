@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=ru.toxblh.GalleryPPP
+Exec=@bindir@/gallery-ppp --gapplication-service

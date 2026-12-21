@@ -1,0 +1,12 @@
+build*/
+*.o
+bench/floor
+bench/floor2
+bench/tsrun
+bench/evict
+bench/egltest
+bench/splashtest
+bench/touch
+shots/
+*.png
+*.ppm
