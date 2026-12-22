@@ -31,6 +31,7 @@ const GpItem *gp_lib_item(GpLib *l, guint i);
 const char *gp_lib_path(GpLib *l, guint i);
 int gp_lib_atlas_fd(GpLib *l);
 guint gp_lib_generation(GpLib *l);             /* bumps on every change */
+gboolean gp_lib_change_is_quiet(GpLib *l); /* inside the callback: nothing but the scanning state changed */
 void gp_lib_set_changed(GpLib *l, GpLibChanged cb, gpointer user);
 void gp_lib_start(GpLib *l);                   /* first scan + monitors */
 gboolean gp_lib_busy(GpLib *l);

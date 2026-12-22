@@ -23,7 +23,8 @@ libdir = get_option('prefix') / get_option('libdir') / 'gallery-ppp'
 
 # the executable: libc + libwayland-client only, so it is running a few ms after exec
 executable('gallery-ppp', 'src/main.c', 'src/splash.c', proto_src,
-  dependencies: [wl, threads, dl], link_args: ['-Wl,--as-needed', '-Wl,-O1'], install: true)
+  dependencies: [wl, threads, dl], link_args: ['-Wl,--as-needed', '-Wl,-O1'], install: true,
+  c_args: ['-DCORE_DIR="' + get_option('prefix') / get_option('libdir') / 'gallery-ppp' + '"'])
 
 # everything else, loaded after the snapshot is on screen
 shared_library('gallery-ppp-core',

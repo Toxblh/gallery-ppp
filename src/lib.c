@@ -35,6 +35,7 @@ struct GpLib {
 	GpLibChanged changed; gpointer changed_user;
 	GMutex lock; GArray *pending_adds; GPtrArray *pending_removes, *pending_dirs; guint flush_id; gboolean scan_done_pending;
 	gboolean scanning, rescan_wanted; guint rescan_id, save_id;
+	gboolean quiet;
 	GHashTable *monitors; /* dir path -> GFileMonitor */
 	GMutex video_lock;
 };
@@ -74,6 +75,7 @@ const char *gp_lib_path(GpLib *l, guint i) { return (const char *)l->strtab->dat
 int gp_lib_atlas_fd(GpLib *l) { return l->atlas_fd; }
 guint gp_lib_generation(GpLib *l) { return l->generation; }
 const char *gp_lib_cache_dir(GpLib *l) { return l->cache_dir; }
+gboolean gp_lib_change_is_quiet(GpLib *l) { return l->quiet; }
 void gp_lib_set_changed(GpLib *l, GpLibChanged cb, gpointer user) { l->changed = cb; l->changed_user = user; }
 gboolean gp_lib_busy(GpLib *l) { return l->scanning || l->flush_id || l->rescan_id; }
 
@@ -242,13 +244,20 @@ static gboolean thumb_video(GpLib *l, Job *j, GpItem *it) {
 	gboolean ok = FALSE;
 	g_mutex_lock(&l->video_lock);
 	if (!gst_is_initialized()) gst_init(NULL, NULL);
-	g_autofree char *uri = g_filename_to_uri(j->path, NULL, NULL);
-	GstElement *pipe = gst_parse_launch("uridecodebin name=d expose-all-streams=false caps=video/x-raw ! videoconvert ! videoflip video-direction=auto ! videoconvert ! video/x-raw,format=RGBx ! appsink name=s sync=false max-buffers=1", NULL);
-	if (pipe && uri) {
+	/* decodebin picks the hardware decoder (v4l2slh264dec) when there is one; the audio pad stays unlinked */
+	GstElement *pipe = gst_parse_launch("filesrc name=d ! decodebin ! videoconvert ! videoflip video-direction=auto ! videoconvert ! video/x-raw,format=RGBx ! appsink name=s sync=false max-buffers=1", NULL);
+	if (pipe) {
 		GstElement *d = gst_bin_get_by_name(GST_BIN(pipe), "d"), *s = gst_bin_get_by_name(GST_BIN(pipe), "s");
-		g_object_set(d, "uri", uri, NULL);
+		g_object_set(d, "location", j->path, NULL);
 		gst_element_set_state(pipe, GST_STATE_PAUSED);
-		GstSample *sample = gst_app_sink_try_pull_preroll(GST_APP_SINK(s), 8 * GST_SECOND);
+		/* wait for the first frame or for the error, whichever comes */
+		GstBus *wbus = gst_element_get_bus(pipe);
+		GstMessage *wm = gst_bus_timed_pop_filtered(wbus, 8 * GST_SECOND, GST_MESSAGE_ASYNC_DONE | GST_MESSAGE_ERROR);
+		gboolean prerolled = wm && GST_MESSAGE_TYPE(wm) == GST_MESSAGE_ASYNC_DONE;
+		if (wm && !prerolled && gp_marks) { GError *e = NULL; gst_message_parse_error(wm, &e, NULL); fprintf(stderr, "VIDEOTHUMB %s: %s\n", j->path, e->message); g_clear_error(&e); }
+		if (wm) gst_message_unref(wm);
+		gst_object_unref(wbus);
+		GstSample *sample = prerolled ? gst_app_sink_try_pull_preroll(GST_APP_SINK(s), GST_SECOND) : NULL;
 		if (sample) {
 			gint64 dur = 0; if (gst_element_query_duration(pipe, GST_FORMAT_TIME, &dur)) it->duration_ms = dur / GST_MSECOND;
 			GstCaps *caps = gst_sample_get_caps(sample); GstStructure *st = gst_caps_get_structure(caps, 0);
@@ -383,7 +392,8 @@ static gboolean flush_cb(gpointer d) {
 		GP_MARK("scan-done");
 		if (l->rescan_wanted) { l->rescan_wanted = FALSE; if (!l->rescan_id) l->rescan_id = g_timeout_add(150, rescan_cb, l); }
 	}
-	if (any || done) changed(l);
+	if (any) changed(l);
+	else if (done) { l->quiet = TRUE; if (l->changed) l->changed(l->changed_user); l->quiet = FALSE; } /* scan over, same content */
 	return G_SOURCE_REMOVE;
 }
 static void start_scan(GpLib *l) {

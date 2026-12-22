@@ -31,7 +31,7 @@ typedef struct {
 	GArray *trash; /* last deleted batch, for undo */
 	void (*splash_done)(void);
 	guint64 snap_sig; int st_w, st_h, st_grid_h, st_density; double st_scale;
-	char *token; gboolean presented_once; gulong after_paint_id; gboolean want_mark_frame; const char *mark_frame_name;
+	char *token; gboolean presented_once, primed; gulong after_paint_id; gboolean want_mark_frame; const char *mark_frame_name;
 } App;
 static App A;
 
@@ -108,7 +108,7 @@ static guint64 snapshot_signature(void) {
 }
 static gboolean snapshot_allowed(void) {
 	GtkAdjustment *a = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(A.scrolled));
-	return A.win && gtk_widget_get_realized(GTK_WIDGET(A.win)) && !gp_viewer_is_open(A.viewer) && !gp_grid_get_selecting(A.grid) && !gp_grid_get_favs_only(A.grid) &&
+	return A.win && gtk_widget_get_realized(GTK_WIDGET(A.win)) && !gtk_widget_get_visible(A.vtop) && !gp_viewer_is_open(A.viewer) && !gp_grid_get_selecting(A.grid) && !gp_grid_get_favs_only(A.grid) &&
 	       gtk_adjustment_get_value(a) < 0.5 && gp_grid_pages_ready(A.grid) && !gtk_revealer_get_reveal_child(GTK_REVEALER(A.toast_rev)) && gtk_widget_get_width(GTK_WIDGET(A.win)) > 0;
 }
 static void write_snapshot(void) {
@@ -151,6 +151,21 @@ static void dark_changed(void) {
 	gp_grid_set_dark(A.grid, dark);
 	schedule_snapshot(800);
 }
+static gboolean prime_done(gpointer d) {
+	if (!gp_viewer_is_open(A.viewer)) { gtk_widget_set_visible(A.vtop, FALSE); gtk_widget_set_visible(A.vbottom, FALSE); gtk_widget_set_visible(A.videobar, FALSE); }
+	gtk_widget_set_opacity(A.vtop, 1); gtk_widget_set_opacity(A.vbottom, 1);
+	A.primed = TRUE;
+	return G_SOURCE_REMOVE;
+}
+/* draw the viewer's buttons once, all but invisibly: their icons get rasterised and the shaders they need
+ * compiled now instead of in the frame that answers the first tap */
+static void prime_chrome(void) {
+	if (A.primed || gp_viewer_is_open(A.viewer)) return;
+	gtk_widget_set_opacity(A.vtop, 0.004); gtk_widget_set_opacity(A.vbottom, 0.004);
+	gtk_widget_set_can_target(A.vtop, FALSE); gtk_widget_set_can_target(A.vbottom, FALSE);
+	gtk_widget_set_visible(A.videobar, TRUE); gtk_widget_set_visible(A.vtop, TRUE); gtk_widget_set_visible(A.vbottom, TRUE);
+	g_timeout_add(120, prime_done, NULL);
+}
 static void ensure_adw(void) {
 	if (A.adw_ready) return;
 	double t0 = gp_now_ms();
@@ -159,6 +174,7 @@ static void ensure_adw(void) {
 	g_signal_connect(adw_style_manager_get_default(), "notify::dark", G_CALLBACK(dark_changed), NULL);
 	dark_changed();
 	if (gp_marks) fprintf(stderr, "ADW init %.0f ms (at %.0f)\n", gp_now_ms() - t0, gp_now_ms() - gp_t0_ms);
+	prime_chrome();
 	schedule_snapshot(700);
 }
 static gboolean adw_idle(gpointer d) {
@@ -330,6 +346,7 @@ static void show_info(void) {
 static void fmt_time(char *b, gsize n, double s) { int t = (int)(s + 0.5); if (t >= 3600) g_snprintf(b, n, "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60); else g_snprintf(b, n, "%d:%02d", t / 60, t % 60); }
 static void set_chrome(gboolean on) {
 	A.chrome = on; gboolean open = gp_viewer_is_open(A.viewer);
+	gtk_widget_set_opacity(A.vtop, 1); gtk_widget_set_opacity(A.vbottom, 1); gtk_widget_set_can_target(A.vtop, TRUE); gtk_widget_set_can_target(A.vbottom, TRUE);
 	gtk_widget_set_visible(A.vtop, open && on); gtk_widget_set_visible(A.vbottom, open && on);
 }
 static void video_changed(void) {
@@ -441,6 +458,7 @@ static void act_test(GSimpleAction *a, GVariant *p, gpointer d) {
 	else if (!strcmp(v[0], "top")) gp_grid_scroll_top(A.grid);
 	else if (!strcmp(v[0], "density")) g_action_group_activate_action(G_ACTION_GROUP(A.wact), "density", g_variant_new_int32((int)x));
 	else if (!strcmp(v[0], "open")) open_viewer((guint)x, y != 0);
+	else if (!strcmp(v[0], "video")) { for (guint i = 0, k = 0; i < gp_grid_n_shown(A.grid); i++) if (gp_lib_item(A.lib, gp_grid_shown_item(A.grid, i))->kind == GP_VIDEO && k++ == (guint)x) { gp_grid_scroll_to(A.grid, i); open_viewer(i, FALSE); break; } }
 	else if (!strcmp(v[0], "close")) gp_viewer_close(A.viewer, x != 0);
 	else if (!strcmp(v[0], "step")) gp_viewer_step(A.viewer, x < 0 ? -1 : 1);
 	else if (!strcmp(v[0], "info")) show_info();
@@ -456,6 +474,8 @@ static void act_test(GSimpleAction *a, GVariant *p, gpointer d) {
 	else if (!strcmp(v[0], "snapshot")) { A.snap_sig = 0; write_snapshot(); }
 	else if (!strcmp(v[0], "dump")) {
 		struct mallinfo2 mi = mallinfo2();
+		GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(A.scrolled));
+		fprintf(stderr, "ADJ value=%.1f upper=%.1f page=%.1f\n", gtk_adjustment_get_value(adj), gtk_adjustment_get_upper(adj), gtk_adjustment_get_page_size(adj));
 		fprintf(stderr, "DUMP items=%u shown=%u busy=%d viewer=%d pos=%d video=%d playing=%d vpos=%.2f vdur=%.2f decoder=%s selecting=%d selected=%u density=%d adw=%d heap=%zuK visible=%d\n",
 		        gp_lib_count(A.lib), gp_grid_n_shown(A.grid), gp_lib_busy(A.lib), gp_viewer_is_open(A.viewer), gp_viewer_get_pos(A.viewer), gp_viewer_is_video(A.viewer), gp_viewer_video_playing(A.viewer),
 		        gp_viewer_video_position(A.viewer), gp_viewer_video_duration(A.viewer), gp_viewer_video_decoder(A.viewer) ? gp_viewer_video_decoder(A.viewer) : "-", gp_grid_get_selecting(A.grid), gp_grid_n_selected(A.grid),
@@ -557,7 +577,7 @@ static void build_window(void) {
 
 	/* selection bar */
 	A.selbar = gtk_center_box_new(); gtk_widget_add_css_class(A.selbar, "gp-selbar"); gtk_widget_set_valign(A.selbar, GTK_ALIGN_END);
-	GtkWidget *b1 = icon_button("emblem-shared-symbolic", "gp-flat", "Поделиться", G_CALLBACK(sel_share)), *b2 = icon_button("starred-symbolic", "gp-flat", "В избранное", G_CALLBACK(sel_fav)), *b3 = icon_button("user-trash-symbolic", "gp-flat", "В корзину", G_CALLBACK(sel_delete));
+	GtkWidget *b1 = icon_button("send-to-symbolic", "gp-flat", "Поделиться", G_CALLBACK(sel_share)), *b2 = icon_button("starred-symbolic", "gp-flat", "В избранное", G_CALLBACK(sel_fav)), *b3 = icon_button("user-trash-symbolic", "gp-flat", "В корзину", G_CALLBACK(sel_delete));
 	gtk_widget_set_margin_start(b1, 18); gtk_widget_set_margin_end(b3, 18);
 	gtk_center_box_set_start_widget(GTK_CENTER_BOX(A.selbar), b1); gtk_center_box_set_center_widget(GTK_CENTER_BOX(A.selbar), b2); gtk_center_box_set_end_widget(GTK_CENTER_BOX(A.selbar), b3);
 	gtk_widget_set_visible(A.selbar, FALSE);
@@ -593,7 +613,7 @@ static void build_window(void) {
 	gtk_box_append(GTK_BOX(A.videobar), A.btn_play); gtk_box_append(GTK_BOX(A.videobar), A.lbl_pos); gtk_box_append(GTK_BOX(A.videobar), A.scale); gtk_box_append(GTK_BOX(A.videobar), A.lbl_dur); gtk_box_append(GTK_BOX(A.videobar), A.btn_mute);
 	gtk_widget_set_visible(A.videobar, FALSE);
 	GtkWidget *acts = gtk_center_box_new();
-	GtkWidget *a1 = icon_button("emblem-shared-symbolic", "gp-osd", "Поделиться", G_CALLBACK(vshare_clicked)), *a2 = icon_button("dialog-information-symbolic", "gp-osd", "Сведения", G_CALLBACK(show_info)), *a3 = icon_button("user-trash-symbolic", "gp-osd", "В корзину", G_CALLBACK(vdelete_clicked));
+	GtkWidget *a1 = icon_button("send-to-symbolic", "gp-osd", "Поделиться", G_CALLBACK(vshare_clicked)), *a2 = icon_button("help-about-symbolic", "gp-osd", "Сведения", G_CALLBACK(show_info)), *a3 = icon_button("user-trash-symbolic", "gp-osd", "В корзину", G_CALLBACK(vdelete_clicked));
 	gtk_widget_set_margin_start(a1, 22); gtk_widget_set_margin_end(a3, 22);
 	gtk_center_box_set_start_widget(GTK_CENTER_BOX(acts), a1); gtk_center_box_set_center_widget(GTK_CENTER_BOX(acts), a2); gtk_center_box_set_end_widget(GTK_CENTER_BOX(acts), a3);
 	gtk_box_append(GTK_BOX(A.vbottom), A.videobar); gtk_box_append(GTK_BOX(A.vbottom), acts);

@@ -35,6 +35,7 @@ struct _GpGrid {
 	gboolean full_emitted; guint full_idle;
 	/* selection */
 	gboolean selecting; GHashTable *selected, *sel_base; int sel_anchor; gboolean lp_active; double lp_x, lp_y, drag_y; guint autoscroll_id;
+	double press_x, press_y;
 	/* pinch / density transition */
 	double pinch_k; gboolean pinching; double focal_x, focal_y; OldView *old; double tr_start; guint tr_tick; double tr_k_new0;
 	/* overlays */
@@ -56,7 +57,11 @@ static const char *month_nom[] = { "Январь", "Февраль", "Март",
 static void rebuild_shown(GpGrid *g) {
 	g_array_set_size(g->shown, 0);
 	guint n = gp_lib_count(g->lib);
-	for (guint i = 0; i < n; i++) if (!g->favs_only || (gp_lib_item(g->lib, i)->flags & GP_FAV)) g_array_append_val(g->shown, i);
+	for (guint i = 0; i < n; i++) {
+		const GpItem *it = gp_lib_item(g->lib, i);
+		if (it->kind == GP_VIDEO && (it->flags & GP_THUMB_FAILED)) continue; /* a video without a single decodable frame: broken or still being written */
+		if (!g->favs_only || (it->flags & GP_FAV)) g_array_append_val(g->shown, i);
+	}
 	g->shown_gen = gp_lib_generation(g->lib);
 }
 guint gp_grid_n_shown(GpGrid *g) { return g->shown->len; }
@@ -307,7 +312,7 @@ static void value_changed(GtkAdjustment *a, GpGrid *g) {
 	ensure_pages(g);
 	gtk_widget_queue_draw(GTK_WIDGET(g));
 }
-static void lib_changed(gpointer d) { GpGrid *g = d; if (g->Wd > 0) relayout(g, FALSE, -1, 0); else rebuild_shown(g); g_signal_emit(g, sig[SIG_CONTENT], 0); }
+static void lib_changed(gpointer d) { GpGrid *g = d; if (gp_lib_change_is_quiet(g->lib)) { g_signal_emit(g, sig[SIG_CONTENT], 0); return; } if (g->Wd > 0) relayout(g, FALSE, -1, 0); else rebuild_shown(g); g_signal_emit(g, sig[SIG_CONTENT], 0); }
 gboolean gp_grid_pages_ready(GpGrid *g) {
 	if (!g->have_layout) return FALSE;
 	for (int p = g->scroll_y / PAGE_H; p <= (g->scroll_y + g->Hd - 1) / PAGE_H && p * PAGE_H < g->L.height; p++) {
@@ -580,7 +585,10 @@ void gp_grid_select_all(GpGrid *g) {
 	for (guint i = 0; i < g->shown->len; i++) g_hash_table_add(g->selected, GUINT_TO_POINTER(shown_item(g, i)->id));
 	selection_changed(g);
 }
+static void click_pressed(GtkGestureClick *c, int n, double x, double y, GpGrid *g) { g->press_x = x; g->press_y = y; }
 static void click_released(GtkGestureClick *c, int n, double x, double y, GpGrid *g) {
+	if (gp_marks) fprintf(stderr, "click-released %.1f %.1f\n", x, y);
+	if (fabs(x - g->press_x) > 12 || fabs(y - g->press_y) > 12) return; /* a swipe, not a tap */
 	if (g->lp_active || g->pinching || g->old) return;
 	int pos = pos_at(g, (int)(x * g->scale), g->scroll_y + (int)(y * g->scale));
 	if (pos < 0) return;
@@ -589,7 +597,7 @@ static void click_released(GtkGestureClick *c, int n, double x, double y, GpGrid
 		if (!g_hash_table_remove(g->selected, id)) g_hash_table_add(g->selected, id);
 		selection_changed(g);
 	} else {
-		if (gp_marks) fprintf(stderr, "MARKABS tap            %.1f\n", gp_now_ms());
+		if (gp_marks) { GdkEvent *ev = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(c)); fprintf(stderr, "MARKABS tap            %.1f (event type %d source %d)\n", gp_now_ms(), ev ? (int)gdk_event_get_event_type(ev) : -1, ev && gdk_event_get_device(ev) ? (int)gdk_device_get_source(gdk_event_get_device(ev)) : -1); }
 		g_signal_emit(g, sig[SIG_ACTIVATE], 0, (guint)pos);
 	}
 }
@@ -742,6 +750,7 @@ static void gp_grid_init(GpGrid *g) {
 	g->pinch_k = 1; g->density = 1; g->scale = 1;
 	GtkGesture *click = gtk_gesture_click_new();
 	g_signal_connect(click, "released", G_CALLBACK(click_released), g);
+	g_signal_connect(click, "pressed", G_CALLBACK(click_pressed), g);
 	gtk_widget_add_controller(GTK_WIDGET(g), GTK_EVENT_CONTROLLER(click));
 	GtkGesture *lp = gtk_gesture_long_press_new(), *drag = gtk_gesture_drag_new();
 	g_signal_connect(lp, "pressed", G_CALLBACK(long_pressed), g);

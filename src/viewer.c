@@ -48,6 +48,7 @@ enum { SIG_CHANGED, SIG_CLOSED, SIG_TAP, SIG_VIDEO, SIG_UP, N_SIG };
 static guint sig[N_SIG];
 static void video_stop(GpViewer *v);
 static void video_start(GpViewer *v);
+static void video_size(GpViewer *v);
 
 /* ---------- decoding (worker threads) ---------- */
 static gboolean job_done(gpointer data) {
@@ -273,7 +274,7 @@ static void gp_viewer_snapshot(GtkWidget *w, GtkSnapshot *snap) {
 static void after_paint(GdkFrameClock *c, GpViewer *v) {
 	if (v->state == CLOSED || !gp_marks) return;
 	if (v->mark_thumb) { v->mark_thumb = FALSE; fprintf(stderr, "MARKABS viewer-painted %.1f (level %d)\n", gp_now_ms(), v->painted_level); }
-	if (v->mark_sharp && v->painted_level >= 1 && v->state == OPEN) { v->mark_sharp = FALSE; fprintf(stderr, "MARKABS viewer-sharp   %.1f\n", gp_now_ms()); }
+	if (v->mark_sharp && v->painted_level >= 1) { v->mark_sharp = FALSE; fprintf(stderr, "MARKABS viewer-sharp   %.1f\n", gp_now_ms()); }
 }
 static void gp_viewer_realize(GtkWidget *w) {
 	GTK_WIDGET_CLASS(gp_viewer_parent_class)->realize(w);
@@ -553,13 +554,18 @@ static gboolean bus_msg(GstBus *bus, GstMessage *m, gpointer d) {
 		break;
 	case GST_MESSAGE_TAG: {
 		GstTagList *tl = NULL; char *o = NULL; gst_message_parse_tag(m, &tl);
-		if (gst_tag_list_get_string(tl, "image-orientation", &o)) { v->vrot = !strcmp(o, "rotate-90") ? 90 : !strcmp(o, "rotate-180") ? 180 : !strcmp(o, "rotate-270") ? 270 : 0; g_free(o); }
+		if (gst_tag_list_get_string(tl, "image-orientation", &o)) { v->vrot = !strcmp(o, "rotate-90") ? 90 : !strcmp(o, "rotate-180") ? 180 : !strcmp(o, "rotate-270") ? 270 : 0; g_free(o); video_size(v); }
 		gst_tag_list_unref(tl);
 	} break;
 	default: return G_SOURCE_CONTINUE;
 	}
 	g_signal_emit(v, sig[SIG_VIDEO], 0);
 	return G_SOURCE_CONTINUE;
+}
+static void video_size(GpViewer *v) { /* the real frame size replaces the guess from the thumbnail */
+	int w = v->vpaint ? gdk_paintable_get_intrinsic_width(v->vpaint) : 0, h = v->vpaint ? gdk_paintable_get_intrinsic_height(v->vpaint) : 0;
+	if (w > 0 && h > 0 && v->s[1].kind == GP_VIDEO) { gboolean sw = v->vrot == 90 || v->vrot == 270; v->s[1].iw = sw ? h : w; v->s[1].ih = sw ? w : h; }
+	gtk_widget_queue_draw(GTK_WIDGET(v));
 }
 static void video_start(GpViewer *v) {
 	if (v->play && v->video_id == v->s[1].id) return;
@@ -572,7 +578,7 @@ static void video_start(GpViewer *v) {
 	if (!sink || !v->play) { g_warning("video: playbin or gtk4paintablesink is missing"); g_clear_object(&v->play); if (sink) gst_object_unref(sink); return; }
 	g_object_get(sink, "paintable", &v->vpaint, NULL);
 	g_signal_connect_swapped(v->vpaint, "invalidate-contents", G_CALLBACK(gtk_widget_queue_draw), v);
-	g_signal_connect_swapped(v->vpaint, "invalidate-size", G_CALLBACK(gtk_widget_queue_draw), v);
+	g_signal_connect_swapped(v->vpaint, "invalidate-size", G_CALLBACK(video_size), v);
 	g_autofree char *uri = g_filename_to_uri(gp_lib_path(v->lib, li), NULL, NULL);
 	g_object_set(v->play, "uri", uri, "video-sink", sink, "mute", v->muted, NULL);
 	g_signal_connect(v->play, "deep-element-added", G_CALLBACK(element_added), v);

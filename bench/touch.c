@@ -18,8 +18,10 @@ static int fd;
 static void ev(int type, int code, int val) { struct input_event e = {0}; e.type = type; e.code = code; e.value = val; if (write(fd, &e, sizeof e) < 0) perror("write"); }
 static void syn(void) { ev(EV_SYN, SYN_REPORT, 0); }
 static int next_id = 1;
-static void down(int slot, int x, int y) { ev(EV_ABS, ABS_MT_SLOT, slot); ev(EV_ABS, ABS_MT_TRACKING_ID, next_id++); ev(EV_ABS, ABS_MT_POSITION_X, x); ev(EV_ABS, ABS_MT_POSITION_Y, y); ev(EV_KEY, BTN_TOUCH, 1); }
-static void move(int slot, int x, int y) { ev(EV_ABS, ABS_MT_SLOT, slot); ev(EV_ABS, ABS_MT_POSITION_X, x); ev(EV_ABS, ABS_MT_POSITION_Y, y); }
+static int rot, SW, SH; /* TOUCH_ROT=1|2: W H and all coordinates are given in screen space of an output turned by 90 degrees */
+static void map(int *x, int *y) { if (!rot) return; int sx = *x, sy = *y; *y = sx; *x = rot == 1 ? sy : SH - 1 - sy; }
+static void down(int slot, int x, int y) { map(&x, &y); ev(EV_ABS, ABS_MT_SLOT, slot); ev(EV_ABS, ABS_MT_TRACKING_ID, next_id++); ev(EV_ABS, ABS_MT_POSITION_X, x); ev(EV_ABS, ABS_MT_POSITION_Y, y); ev(EV_KEY, BTN_TOUCH, 1); }
+static void move(int slot, int x, int y) { map(&x, &y); ev(EV_ABS, ABS_MT_SLOT, slot); ev(EV_ABS, ABS_MT_POSITION_X, x); ev(EV_ABS, ABS_MT_POSITION_Y, y); }
 static void up(int slot, int last) { ev(EV_ABS, ABS_MT_SLOT, slot); ev(EV_ABS, ABS_MT_TRACKING_ID, -1); if (last) ev(EV_KEY, BTN_TOUCH, 0); }
 static void ms(int n) { usleep(n * 1000); }
 static void glide(int slot, int x1, int y1, int x2, int y2, int dur) {
@@ -29,6 +31,7 @@ static void glide(int slot, int x1, int y1, int x2, int y2, int dur) {
 int main(int argc, char **argv) {
 	if (argc < 4) { fprintf(stderr, "usage: touch W H gesture...\n"); return 2; }
 	int W = atoi(argv[1]), H = atoi(argv[2]);
+	if (getenv("TOUCH_ROT")) { rot = atoi(getenv("TOUCH_ROT")); SW = W; SH = H; W = SH; H = SW; }
 	fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK); if (fd < 0) { perror("/dev/uinput"); return 1; }
 	ioctl(fd, UI_SET_EVBIT, EV_KEY); ioctl(fd, UI_SET_KEYBIT, BTN_TOUCH);
 	ioctl(fd, UI_SET_EVBIT, EV_ABS); ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_DIRECT);
