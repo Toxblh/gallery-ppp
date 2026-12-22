@@ -67,3 +67,16 @@ D-Bus service file. Nothing makes it the default application. To do that yoursel
 `GPPP_MARK=1` timing marks on stderr; `GPPP_ROOTS=dir1:dir2` other folders than the XDG pictures and videos;
 `GPPP_CACHE=dir` another cache (and favourites) folder; `GPPP_NO_SPLASH=1`; `GPPP_NO_RESIDENT=1` quit on close;
 `GPPP_NO_AUTOPLAY=1`.
+
+## Known limits
+
+- No "recently deleted" view yet; undo works for the trash of the home partition.
+- In the background it keeps about 150 MB (RSS); end it with "Выйти" in the menu.
+- A thin green line can show at the top of hardware-decoded video.
+- Start-up leans on GTK internals and was only tried with GTK 4.20 and libadwaita 1.8.
+
+Goes well with [Camera-PPP](https://github.com/Toxblh/camera-ppp).
+
+## License
+
+GPL-3.0, see [LICENSE](LICENSE). The files in `protocol/` are from wayland-protocols under their own (MIT) terms.

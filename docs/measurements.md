@@ -75,5 +75,5 @@ Hidden after use: RSS 153 MB, PSS 87 MB, anonymous 52 MB; 0 CPU ticks in 30 s. N
 
 ## Library
 
-First scan of 103 owner files (13 MP photos, 1080p videos): 6.75 s. 15 of 22 videos could not be decoded by
-GStreamer at all and are hidden from the grid.
+First scan of 103 real files (13 MP photos, 1080p videos): 6.75 s. Films whose index begins hours late (a recorder that
+mixed two clocks) are dropped by GStreamer's qtdemux; `src/mp4fix.c` corrects the index in memory, the file is not touched.
