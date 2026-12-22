@@ -4,6 +4,21 @@ A photo and video gallery for Linux phones (GTK 4 / libadwaita, written in C), b
 be on screen at once and never make the finger wait. Developed and measured on a PinePhone Pro
 (RK3399, Mali-T860 with panfrost, phosh).
 
+<p>
+  <img src="docs/screenshots/grid.png" width="190" alt="Grid by date">
+  <img src="docs/screenshots/grid-large.png" width="190" alt="Larger tiles">
+  <img src="docs/screenshots/viewer.png" width="190" alt="Viewer">
+  <img src="docs/screenshots/video.png" width="190" alt="Video">
+</p>
+
+<p>
+  <img src="docs/screenshots/info.png" width="190" alt="Info sheet">
+  <img src="docs/screenshots/select.png" width="190" alt="Selection">
+  <img src="docs/screenshots/landscape.png" width="380" alt="Landscape">
+</p>
+
+Screenshots from the phone; the pictures in them are [CC0 photos](docs/screenshots/CREDITS.md).
+
 Interface language: Russian. Application id: `ru.toxblh.GalleryPPP`.
 
 ## What it does
