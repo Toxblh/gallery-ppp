@@ -10,3 +10,4 @@ bench/touch
 shots/
 *.png
 *.ppm
+!docs/screenshots/*.png
