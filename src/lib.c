@@ -1,6 +1,7 @@
 /* lib.c */
 #define _GNU_SOURCE
 #include "lib.h"
+#include "mp4fix.h"
 #include "img.h"
 #include "exif.h"
 #include "util.h"
@@ -138,7 +139,8 @@ static void load_index(GpLib *l) {
 			GpItem *it = &g_array_index(l->items, GpItem, i);
 			if (it->path_off >= l->strtab->len) { g_array_set_size(l->items, 0); g_byte_array_set_size(l->strtab, 0); break; }
 			if (it->flags & GP_EXTERNAL) { g_array_remove_index(l->items, i); i--; continue; }
-			if (it->thumb_off + it->thumb_len > l->atlas_size) { it->thumb_len = 0; it->flags &= ~GP_THUMB_FAILED; }
+			if (it->thumb_off + it->thumb_len > l->atlas_size) it->thumb_len = 0;
+			it->flags &= ~GP_THUMB_FAILED; /* a failure is never kept for good: every start tries again */
 			if (g_hash_table_contains(l->favs, (char *)l->strtab->data + it->path_off)) it->flags |= GP_FAV; else it->flags &= ~GP_FAV;
 		}
 	}
@@ -240,21 +242,30 @@ static gboolean thumb_other_image(GpLib *l, Job *j, GpItem *it) {
 	return ok;
 }
 /* first frame of a video through GStreamer (loaded here, lazily, never at start-up) */
-static gboolean thumb_video(GpLib *l, Job *j, GpItem *it) {
+/* decodebin asks before it plugs an element: 2 = skip this one (hardware decoders, for the second attempt) */
+static int skip_hardware(GstElement *bin, GstPad *pad, GstCaps *caps, GstElementFactory *f, gpointer d) {
+	return gst_element_factory_list_is_type(f, GST_ELEMENT_FACTORY_TYPE_DECODER | GST_ELEMENT_FACTORY_TYPE_HARDWARE) ? 2 : 0;
+}
+static gboolean thumb_video_try(GpLib *l, Job *j, GpItem *it, gboolean software) {
 	gboolean ok = FALSE;
-	g_mutex_lock(&l->video_lock);
-	if (!gst_is_initialized()) gst_init(NULL, NULL);
+	GpMp4 *fix = gp_mp4_open(j->path); /* an index with a nonsense length: see mp4fix.h */
 	/* decodebin picks the hardware decoder (v4l2slh264dec) when there is one; the audio pad stays unlinked */
-	GstElement *pipe = gst_parse_launch("filesrc name=d ! decodebin ! videoconvert ! videoflip video-direction=auto ! videoconvert ! video/x-raw,format=RGBx ! appsink name=s sync=false max-buffers=1", NULL);
+	g_autofree char *desc = g_strdup_printf("%s name=d ! decodebin name=b ! videoconvert ! videoflip video-direction=auto ! videoconvert ! video/x-raw,format=RGBx ! appsink name=s sync=false max-buffers=1", fix ? "appsrc" : "filesrc");
+	GstElement *pipe = gst_parse_launch(desc, NULL);
 	if (pipe) {
-		GstElement *d = gst_bin_get_by_name(GST_BIN(pipe), "d"), *s = gst_bin_get_by_name(GST_BIN(pipe), "s");
-		g_object_set(d, "location", j->path, NULL);
+		GstElement *d = gst_bin_get_by_name(GST_BIN(pipe), "d"), *s = gst_bin_get_by_name(GST_BIN(pipe), "s"), *b = gst_bin_get_by_name(GST_BIN(pipe), "b");
+		if (fix) { gp_mp4_attach(fix, d); fix = NULL; } else g_object_set(d, "location", j->path, NULL);
+		if (software) g_signal_connect(b, "autoplug-select", G_CALLBACK(skip_hardware), NULL);
 		gst_element_set_state(pipe, GST_STATE_PAUSED);
 		/* wait for the first frame or for the error, whichever comes */
 		GstBus *wbus = gst_element_get_bus(pipe);
 		GstMessage *wm = gst_bus_timed_pop_filtered(wbus, 8 * GST_SECOND, GST_MESSAGE_ASYNC_DONE | GST_MESSAGE_ERROR);
 		gboolean prerolled = wm && GST_MESSAGE_TYPE(wm) == GST_MESSAGE_ASYNC_DONE;
-		if (wm && !prerolled && gp_marks) { GError *e = NULL; gst_message_parse_error(wm, &e, NULL); fprintf(stderr, "VIDEOTHUMB %s: %s\n", j->path, e->message); g_clear_error(&e); }
+		if (!prerolled) {
+			GError *e = NULL; if (wm) gst_message_parse_error(wm, &e, NULL);
+			g_message("no thumbnail for %s (%s decoding): %s", j->path, software ? "software" : "default", e ? e->message : "no frame in 8 s");
+			g_clear_error(&e);
+		}
 		if (wm) gst_message_unref(wm);
 		gst_object_unref(wbus);
 		GstSample *sample = prerolled ? gst_app_sink_try_pull_preroll(GST_APP_SINK(s), GST_SECOND) : NULL;
@@ -271,9 +282,17 @@ static gboolean thumb_video(GpLib *l, Job *j, GpItem *it) {
 			gst_sample_unref(sample);
 		}
 		gst_element_set_state(pipe, GST_STATE_NULL);
-		gst_object_unref(d); gst_object_unref(s);
+		gst_object_unref(d); gst_object_unref(s); gst_object_unref(b);
 	}
 	if (pipe) gst_object_unref(pipe);
+	gp_mp4_free(fix);
+	return ok;
+}
+static gboolean thumb_video(GpLib *l, Job *j, GpItem *it) {
+	if (!j->size) return FALSE; /* an empty file: nothing to try */
+	g_mutex_lock(&l->video_lock); /* one at a time: there is one hardware decoder */
+	if (!gst_is_initialized()) gst_init(NULL, NULL);
+	gboolean ok = thumb_video_try(l, j, it, FALSE) || thumb_video_try(l, j, it, TRUE);
 	g_mutex_unlock(&l->video_lock);
 	return ok;
 }

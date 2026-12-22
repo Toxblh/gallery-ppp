@@ -1,12 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Gallery-PPP
-Name[ru]=Галерея
 GenericName=Photo and Video Gallery
 GenericName[ru]=Галерея фото и видео
 Comment=Fast photo and video gallery
 Comment[ru]=Быстрая галерея фото и видео
-Exec=gallery-ppp %F
+Exec=@bindir@/gallery-ppp %F
 Icon=ru.toxblh.GalleryPPP
 Terminal=false
 Categories=Graphics;Viewer;GTK;

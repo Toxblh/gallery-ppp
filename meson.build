@@ -28,12 +28,14 @@ executable('gallery-ppp', 'src/main.c', 'src/splash.c', proto_src,
 
 # everything else, loaded after the snapshot is on screen
 shared_library('gallery-ppp-core',
-  'src/app.c', 'src/grid.c', 'src/viewer.c', 'src/lib.c', 'src/img.c', 'src/exif.c',
+  'src/app.c', 'src/grid.c', 'src/viewer.c', 'src/lib.c', 'src/img.c', 'src/exif.c', 'src/mp4fix.c',
   dependencies: [gtk, adw, gst, gstapp, turbojpeg, threads, m, dl],
   c_args: ['-DG_LOG_DOMAIN="gallery-ppp"', '-O2'], link_args: ['-Wl,--as-needed', '-Wl,-O1'],
   install: true, install_dir: libdir)
 
-install_data('data/ru.toxblh.GalleryPPP.desktop', install_dir: get_option('datadir') / 'applications')
+# an absolute Exec: the shell's PATH may lack the prefix (~/.local/bin), and it then hides the entry
+configure_file(input: 'data/ru.toxblh.GalleryPPP.desktop.in', output: 'ru.toxblh.GalleryPPP.desktop',
+  configuration: {'bindir': get_option('prefix') / get_option('bindir')}, install_dir: get_option('datadir') / 'applications')
 install_data('data/ru.toxblh.GalleryPPP.svg', install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps')
 configure_file(input: 'data/ru.toxblh.GalleryPPP.service.in', output: 'ru.toxblh.GalleryPPP.service',
   configuration: {'bindir': get_option('prefix') / get_option('bindir')}, install_dir: get_option('datadir') / 'dbus-1/services')

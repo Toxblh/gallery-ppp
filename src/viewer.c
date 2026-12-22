@@ -1,6 +1,8 @@
 /* viewer.c: see viewer.h */
 #define _GNU_SOURCE
+#include <glib/gstdio.h>
 #include "viewer.h"
+#include "mp4fix.h"
 #include "img.h"
 #include "util.h"
 #include <gst/gst.h>
@@ -41,7 +43,7 @@ struct _GpViewer {
 	gboolean mark_thumb, mark_sharp; int painted_level; gulong after_paint_id;
 	/* video */
 	GstElement *play; GdkPaintable *vpaint; gboolean playing, seeking, muted, video_ready, want_play; double pending_seek; gboolean pending_final, has_pending_seek;
-	guint pos_timer, bus_watch; int vrot; char *decoder; guint32 video_id;
+	guint pos_timer, bus_watch; int vrot; char *decoder; guint32 video_id; char *verror; GpMp4 *vfix;
 };
 G_DEFINE_FINAL_TYPE(GpViewer, gp_viewer, GTK_TYPE_WIDGET)
 enum { SIG_CHANGED, SIG_CLOSED, SIG_TAP, SIG_VIDEO, SIG_UP, N_SIG };
@@ -269,6 +271,16 @@ static void gp_viewer_snapshot(GtkWidget *w, GtkSnapshot *snap) {
 		if (f.origin.x < W && f.origin.x + f.size.width > 0) draw_slot(v, snap, &v->s[i], &f, FALSE);
 	}
 	draw_slot(v, snap, &v->s[1], &r, TRUE);
+	if (v->verror && v->s[1].kind == GP_VIDEO && v->video_id == v->s[1].id && v->swipe_x == 0 && pull == 0) { /* say why nothing plays */
+		PangoLayout *pl = gtk_widget_create_pango_layout(w, NULL);
+		g_autofree char *esc = g_markup_escape_text(v->verror, -1), *mk = g_strdup_printf("<b>Не удалось открыть видео</b>\n<span size=\"smaller\">%s</span>", esc);
+		pango_layout_set_markup(pl, mk, -1); pango_layout_set_alignment(pl, PANGO_ALIGN_CENTER); pango_layout_set_width(pl, MAX(W - 48, 100) * PANGO_SCALE); pango_layout_set_wrap(pl, PANGO_WRAP_WORD_CHAR);
+		int tw, th; pango_layout_get_pixel_size(pl, &tw, &th);
+		gtk_snapshot_append_color(snap, &(GdkRGBA){ 0, 0, 0, 0.55 }, &GRAPHENE_RECT_INIT(0, (H - th) / 2 - 16, W, th + 32));
+		gtk_snapshot_save(snap); gtk_snapshot_translate(snap, &GRAPHENE_POINT_INIT(24, (H - th) / 2));
+		gtk_snapshot_append_layout(snap, pl, &(GdkRGBA){ 1, 1, 1, 1 }); gtk_snapshot_restore(snap);
+		g_object_unref(pl);
+	}
 	gtk_snapshot_pop(snap);
 }
 static void after_paint(GdkFrameClock *c, GpViewer *v) {
@@ -546,7 +558,7 @@ static gboolean bus_msg(GstBus *bus, GstMessage *m, gpointer d) {
 	GpViewer *v = d;
 	switch (GST_MESSAGE_TYPE(m)) {
 	case GST_MESSAGE_EOS: v->playing = FALSE; gst_element_set_state(v->play, GST_STATE_PAUSED); do_seek(v, 0, TRUE); break;
-	case GST_MESSAGE_ERROR: { GError *e = NULL; gst_message_parse_error(m, &e, NULL); g_warning("video: %s", e ? e->message : "?"); g_clear_error(&e); v->playing = FALSE; } break;
+	case GST_MESSAGE_ERROR: { GError *e = NULL; gst_message_parse_error(m, &e, NULL); g_warning("video: %s", e ? e->message : "?"); if (!v->video_ready) { g_free(v->verror); v->verror = g_strdup(e ? e->message : "Неизвестная ошибка"); gtk_widget_queue_draw(GTK_WIDGET(v)); } g_clear_error(&e); v->playing = FALSE; } break;
 	case GST_MESSAGE_ASYNC_DONE:
 		v->seeking = FALSE;
 		if (!v->video_ready) { v->video_ready = TRUE; if (gp_marks) fprintf(stderr, "MARKABS video-ready    %.1f\n", gp_now_ms()); if (v->want_play) { gst_element_set_state(v->play, GST_STATE_PLAYING); v->playing = TRUE; } gtk_widget_queue_draw(GTK_WIDGET(v)); }
@@ -567,10 +579,14 @@ static void video_size(GpViewer *v) { /* the real frame size replaces the guess 
 	if (w > 0 && h > 0 && v->s[1].kind == GP_VIDEO) { gboolean sw = v->vrot == 90 || v->vrot == 270; v->s[1].iw = sw ? h : w; v->s[1].ih = sw ? w : h; }
 	gtk_widget_queue_draw(GTK_WIDGET(v));
 }
+static void source_setup(GstElement *play, GstElement *src, GpViewer *v) { if (v->vfix) { gp_mp4_attach(v->vfix, src); v->vfix = NULL; } }
 static void video_start(GpViewer *v) {
 	if (v->play && v->video_id == v->s[1].id) return;
 	video_stop(v);
 	int li = gp_viewer_get_item(v); if (li < 0) return;
+	g_clear_pointer(&v->verror, g_free);
+	{ GStatBuf sb; const char *p = gp_lib_path(v->lib, li); /* an empty or vanished file: say so instead of a spinner that never ends */
+	  if (g_stat(p, &sb) || !sb.st_size) { v->verror = g_strdup(g_file_test(p, G_FILE_TEST_EXISTS) ? "Файл пуст (0 байт): запись не состоялась" : "Файл не найден"); v->video_id = v->s[1].id; gtk_widget_queue_draw(GTK_WIDGET(v)); g_signal_emit(v, sig[SIG_VIDEO], 0); return; } }
 	if (!gst_is_initialized()) gst_init(NULL, NULL);
 	GstElement *sink = gst_element_factory_make("gtk4paintablesink", NULL);
 	v->play = gst_element_factory_make("playbin3", NULL);
@@ -580,7 +596,9 @@ static void video_start(GpViewer *v) {
 	g_signal_connect_swapped(v->vpaint, "invalidate-contents", G_CALLBACK(gtk_widget_queue_draw), v);
 	g_signal_connect_swapped(v->vpaint, "invalidate-size", G_CALLBACK(video_size), v);
 	g_autofree char *uri = g_filename_to_uri(gp_lib_path(v->lib, li), NULL, NULL);
-	g_object_set(v->play, "uri", uri, "video-sink", sink, "mute", v->muted, NULL);
+	v->vfix = gp_mp4_open(gp_lib_path(v->lib, li)); /* an index with a nonsense length: see mp4fix.h */
+	if (v->vfix) g_signal_connect(v->play, "source-setup", G_CALLBACK(source_setup), v);
+	g_object_set(v->play, "uri", v->vfix ? "appsrc://" : uri, "video-sink", sink, "mute", v->muted, NULL);
 	g_signal_connect(v->play, "deep-element-added", G_CALLBACK(element_added), v);
 	GstBus *bus = gst_element_get_bus(v->play); v->bus_watch = gst_bus_add_watch(bus, bus_msg, v); gst_object_unref(bus);
 	v->video_id = v->s[1].id; v->video_ready = FALSE; v->vrot = 0; v->seeking = FALSE; v->has_pending_seek = FALSE;
@@ -590,12 +608,14 @@ static void video_start(GpViewer *v) {
 	g_signal_emit(v, sig[SIG_VIDEO], 0);
 }
 static void video_stop(GpViewer *v) {
-	if (!v->play) return;
+	g_clear_pointer(&v->verror, g_free);
+	if (!v->play) { v->video_id = 0; return; }
 	if (v->pos_timer) { g_source_remove(v->pos_timer); v->pos_timer = 0; }
 	if (v->bus_watch) { g_source_remove(v->bus_watch); v->bus_watch = 0; }
 	gst_element_set_state(v->play, GST_STATE_NULL);
 	if (v->vpaint) g_signal_handlers_disconnect_by_data(v->vpaint, v);
 	g_clear_object(&v->vpaint); gst_object_unref(v->play); v->play = NULL;
+	g_clear_pointer(&v->vfix, gp_mp4_free);
 	v->playing = v->video_ready = v->seeking = FALSE; v->video_id = 0;
 	g_signal_emit(v, sig[SIG_VIDEO], 0);
 }

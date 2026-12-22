@@ -39,7 +39,7 @@ struct _GpGrid {
 	/* pinch / density transition */
 	double pinch_k; gboolean pinching; double focal_x, focal_y; OldView *old; double tr_start; guint tr_tick; double tr_k_new0;
 	/* overlays */
-	GdkTexture *ic_check, *ic_heart, *ic_play; int ic_size; GHashTable *dur_layouts;
+	GdkTexture *ic_check, *ic_heart, *ic_play, *ic_film, *ic_image; int ic_size; GHashTable *dur_layouts;
 	/* test */
 	guint test_tick; double test_v, test_end, test_last, test_pos; GArray *test_dt; int test_missing, test_frames; gint64 test_last_ft;
 	int missing_now;
@@ -59,7 +59,6 @@ static void rebuild_shown(GpGrid *g) {
 	guint n = gp_lib_count(g->lib);
 	for (guint i = 0; i < n; i++) {
 		const GpItem *it = gp_lib_item(g->lib, i);
-		if (it->kind == GP_VIDEO && (it->flags & GP_THUMB_FAILED)) continue; /* a video without a single decodable frame: broken or still being written */
 		if (!g->favs_only || (it->flags & GP_FAV)) g_array_append_val(g->shown, i);
 	}
 	g->shown_gen = gp_lib_generation(g->lib);
@@ -360,6 +359,14 @@ static GdkTexture *icon_texture(int size, int kind) {
 			cairo_curve_to(c, 12.6, 6.8, 13.8, 5.5, 15.8, 5.5); cairo_curve_to(c, 20.5, 5.5, 22, 13.5, 12, 20.5); cairo_close_path(c);
 			if (!pass) { cairo_set_source_rgba(c, 0, 0, 0, 0.35); cairo_set_line_width(c, 2.5); cairo_stroke(c); } else { cairo_set_source_rgb(c, 1, 1, 1); cairo_fill(c); }
 		}
+	} else if (kind == 3 || kind == 4) { /* no thumbnail: a strip of film, or a picture frame */
+		cairo_set_source_rgba(c, 1, 1, 1, 0.55); cairo_set_line_width(c, 1.6); cairo_set_line_join(c, CAIRO_LINE_JOIN_ROUND);
+		cairo_rectangle(c, 3.5, 5, 17, 14); cairo_stroke(c);
+		if (kind == 3) {
+			cairo_move_to(c, 7.5, 5); cairo_line_to(c, 7.5, 19); cairo_move_to(c, 16.5, 5); cairo_line_to(c, 16.5, 19); cairo_stroke(c);
+			for (int i = 0; i < 3; i++) { cairo_move_to(c, 3.5, 8.5 + i * 3.5); cairo_line_to(c, 7.5, 8.5 + i * 3.5); cairo_move_to(c, 16.5, 8.5 + i * 3.5); cairo_line_to(c, 20.5, 8.5 + i * 3.5); }
+			cairo_stroke(c);
+		} else { cairo_move_to(c, 5.5, 16.5); cairo_line_to(c, 10, 11.5); cairo_line_to(c, 13, 14.5); cairo_line_to(c, 15.5, 12.5); cairo_line_to(c, 18.5, 16.5); cairo_stroke(c); cairo_arc(c, 15.5, 9, 1.2, 0, 2 * G_PI); cairo_fill(c); }
 	} else { /* video: play triangle */
 		cairo_move_to(c, 8, 5.5); cairo_line_to(c, 19, 12); cairo_line_to(c, 8, 18.5); cairo_close_path(c);
 		cairo_set_source_rgba(c, 0, 0, 0, 0.35); cairo_set_line_width(c, 2.5); cairo_set_line_join(c, CAIRO_LINE_JOIN_ROUND); cairo_stroke_preserve(c);
@@ -374,8 +381,8 @@ static GdkTexture *icon_texture(int size, int kind) {
 static void ensure_icons(GpGrid *g) {
 	int size = (int)(22 * g->scale + 0.5);
 	if (g->ic_size == size) return;
-	g_clear_object(&g->ic_check); g_clear_object(&g->ic_heart); g_clear_object(&g->ic_play);
-	g->ic_check = icon_texture(size, 0); g->ic_heart = icon_texture(size, 1); g->ic_play = icon_texture(size, 2); g->ic_size = size;
+	g_clear_object(&g->ic_check); g_clear_object(&g->ic_heart); g_clear_object(&g->ic_play); g_clear_object(&g->ic_film); g_clear_object(&g->ic_image);
+	g->ic_check = icon_texture(size, 0); g->ic_heart = icon_texture(size, 1); g->ic_play = icon_texture(size, 2); g->ic_film = icon_texture(size * 2, 3); g->ic_image = icon_texture(size * 2, 4); g->ic_size = size;
 }
 
 /* ---------- drawing ---------- */
@@ -434,8 +441,12 @@ static void draw_overlays(GpGrid *g, GtkSnapshot *snap, int W, int H) {
 		for (int c = 0; c < row->n; c++) {
 			const GpItem *it = shown_item(g, row->first + c);
 			gboolean sel = g->selecting && g_hash_table_contains(g->selected, GUINT_TO_POINTER(it->id));
-			if (!sel && it->kind != GP_VIDEO && !(it->flags & GP_FAV)) continue;
+			if (!sel && it->kind != GP_VIDEO && !(it->flags & (GP_FAV | GP_THUMB_FAILED))) continue;
 			float tx = (L->margin + c * (L->tile + L->gap)) / s, tsz = L->tile / s;
+			if ((it->flags & GP_THUMB_FAILED) && !it->thumb_len) { /* no picture could be made of it: say what it is, it still opens */
+				float big = MIN(isz * 2, tsz * 0.6f);
+				gtk_snapshot_append_texture(snap, it->kind == GP_VIDEO ? g->ic_film : g->ic_image, &GRAPHENE_RECT_INIT(tx + (tsz - big) / 2, ry + (tsz - big) / 2, big, big));
+			}
 			if (it->kind == GP_VIDEO) {
 				gtk_snapshot_append_texture(snap, g->ic_play, &GRAPHENE_RECT_INIT(tx + pad - 2, ry + tsz - isz - pad + 2, isz, isz));
 				if (L->density < 2 && it->duration_ms) {
